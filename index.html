@@ -1,0 +1,471 @@
+--- START OF FILE index.html ---
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+  <title>서연이 깨우기!</title>
+  <style>
+    body, html {
+      margin: 0; padding: 0; width: 100%; height: 100%;
+      overflow: hidden; background: #000;
+      display: flex; justify-content: center; align-items: center;
+      font-family: 'Courier New', Courier, monospace;
+      touch-action: none;
+    }
+    #game-container {
+      position: relative;
+      width: 100vw; height: 100vh;
+      max-width: 56.25vh; max-height: 177.78vw;
+    }
+    canvas { image-rendering: pixelated; display: block; width: 100%; height: 100%; }
+  </style>
+</head>
+<body>
+<div id="game-container"><canvas id="gameCanvas"></canvas></div>
+<script>
+/** =============================================
+ *  [0] 효과음 엔진 (Web Audio API)
+ * ============================================= **/
+let audioCtx = null;
+function initAudio() {
+  if (!audioCtx) audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+}
+
+function playTone(freq, type, duration, vol) {
+  if (!audioCtx) return;
+  const osc = audioCtx.createOscillator();
+  const gain = audioCtx.createGain();
+  osc.type = type;
+  osc.frequency.setValueAtTime(freq, audioCtx.currentTime);
+  gain.gain.setValueAtTime(vol, audioCtx.currentTime);
+  gain.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + duration);
+  osc.connect(gain);
+  gain.connect(audioCtx.destination);
+  osc.start();
+  osc.stop(audioCtx.currentTime + duration);
+}
+
+const SND = {
+  click: () => playTone(600, 'sine', 0.1, 0.1),
+  correct: () => { playTone(880, 'sine', 0.2, 0.2); setTimeout(()=>playTone(1320, 'sine', 0.3, 0.2), 100); },
+  wrong: () => playTone(150, 'sawtooth', 0.3, 0.2),
+  hit: () => playTone(400, 'triangle', 0.1, 0.3),
+  miss: () => playTone(100, 'sine', 0.2, 0.3),
+  move: () => playTone(800, 'sine', 0.05, 0.05),
+  victory: () => {
+    [440, 554, 659, 880].forEach((f, i) => {
+      setTimeout(() => playTone(f, 'sine', 0.4, 0.2), i * 150);
+    });
+  },
+  alarm: () => { if(g.timer % 40 === 0) playTone(900, 'square', 0.15, 0.05); }
+};
+
+/** =============================================
+ *  [1] 이미지 로딩
+ * ============================================= **/
+const IMAGES = {};
+const assetPaths = { bg_1: 'bg_1.png', bg_2: 'bg_2.png', cat_butt: 'cat_butt.png' };
+let loadedCount = 0;
+
+function loadAssets(cb) {
+  const keys = Object.keys(assetPaths);
+  keys.forEach(key => {
+    const img = new Image();
+    img.src = assetPaths[key];
+    img.onload = img.onerror = () => {
+      loadedCount++;
+      if (loadedCount === keys.length) cb();
+    };
+    IMAGES[key] = img;
+  });
+}
+
+function imgOk(key) {
+  return IMAGES[key] && IMAGES[key].complete && IMAGES[key].naturalWidth !== 0;
+}
+
+/** =============================================
+ *  [2] 캔버스 초기화
+ * ============================================= **/
+const canvas = document.getElementById('gameCanvas');
+const ctx = canvas.getContext('2d');
+const W = 360, H = 640;
+canvas.width = W; canvas.height = H;
+
+/** =============================================
+ *  [3] 게임 상태
+ * ============================================= **/
+const STATE = { START:0, SLEEP:1, ALARM:2, MATH:3, CAT_CUE:4, RHYTHM:5, EVADE:6, END:7 };
+let state = STATE.START;
+
+let g = {
+  timer: 0,
+  elapsed: 0,
+  timerActive: false,
+  startTime: 0,
+  mathStep: 0,
+  mathInput: '',
+  mathProblem: null,
+  mathShake: 0,
+  mathCorrect: 0,
+  rhythmGauge: 0,
+  notes: [],
+  missFlash: 0,
+  evadeBtn: { x: 120, y: 480, w: 120, h: 50 },
+  evadeCount: 0,
+  particles: [],
+  handL: { press: 0 },
+  handR: { press: 0 },
+  alarmTick: 0,
+  phoneBuzz: 0,
+  slideY: 0,
+  slideActive: false,
+  zzzList: [
+    { x:215, y:260, s:12 },
+    { x:235, y:230, s:16 },
+    { x:258, y:198, s:20 }
+  ]
+};
+
+/** =============================================
+ *  [4] 수학 문제 생성
+ * ============================================= **/
+function makeMath() {
+  let a, b, q, ans;
+  if (g.mathStep === 0) {
+    a = Math.floor(Math.random()*40+10); b = Math.floor(Math.random()*40+10);
+    q = `${a} + ${b}`; ans = a + b;
+  } else if (g.mathStep === 1) {
+    a = Math.floor(Math.random()*8+2); b = Math.floor(Math.random()*8+2);
+    q = `${a} × ${b}`; ans = a * b;
+  } else {
+    a = Math.floor(Math.random()*8+2); b = Math.floor(Math.random()*10+10);
+    q = `${a} × ${b}`; ans = a * b;
+  }
+  return { q, a: ans };
+}
+
+/** =============================================
+ *  [5] 파티클
+ * ============================================= **/
+function addParticles(x, y, color, n = 8) {
+  for (let i = 0; i < n; i++) {
+    g.particles.push({
+      x, y,
+      vx: (Math.random()-0.5)*7,
+      vy: (Math.random()-0.5)*7,
+      life: 1, color
+    });
+  }
+}
+
+/** =============================================
+ *  [6] 드로우 헬퍼
+ * ============================================= **/
+function rr(x, y, w, h, r, fill, stroke, lw=1) {
+  ctx.beginPath(); ctx.roundRect(x, y, w, h, r);
+  if (fill)   { ctx.fillStyle = fill; ctx.fill(); }
+  if (stroke) { ctx.strokeStyle = stroke; ctx.lineWidth = lw; ctx.stroke(); }
+}
+
+function px(x, y, w, h, color) {
+  ctx.fillStyle = color; ctx.fillRect(x, y, w, h);
+}
+
+function drawBg(key, fallback) {
+  if (imgOk(key)) ctx.drawImage(IMAGES[key], 0, 0, W, H);
+  else { ctx.fillStyle = fallback; ctx.fillRect(0, 0, W, H); }
+}
+
+/** =============================================
+ *  [7] 픽셀 폰 알람 UI
+ * ============================================= **/
+function drawPixelPhone() {
+  const tick = g.alarmTick;
+  const shakeX = Math.sin(tick * 1.4) * 1.2;
+  ctx.save();
+  ctx.translate(W/2 + shakeX, 0);
+
+  const PW = 210, PH = 390;
+  const PX = -PW/2, PY = 110;
+  const CORNER = 28;
+
+  rr(PX-3, PY-3, PW+6, PH+6, CORNER+2, '#5a5a60', null);
+  rr(PX-2, PY-2, PW+4, PH+4, CORNER+1, '#8a8a92', null);
+  rr(PX, PY, PW, PH, CORNER, '#0e0e16', '#3a3a45', 1);
+
+  const DIW = 72, DIH = 22;
+  const DIX = PX + PW/2 - DIW/2, DIY = PY + 14;
+  rr(DIX, DIY, DIW, DIH, 11, '#000');
+
+  const SX = PX+2, SY = PY+2, SW = PW-4, SH = PH-4;
+  const wallGrd = ctx.createLinearGradient(SX, SY, SX, SY+SH);
+  wallGrd.addColorStop(0, '#0d0a28'); wallGrd.addColorStop(1, '#1a0530');
+  ctx.fillStyle = wallGrd;
+  ctx.beginPath(); ctx.roundRect(SX, SY, SW, SH, CORNER-1); ctx.fill();
+
+  const SBY = SY + 14;
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 9px monospace'; ctx.textAlign = 'left';
+  ctx.fillText('오전 6:30', SX+14, SBY);
+
+  ctx.fillStyle = 'rgba(255,255,255,0.55)'; ctx.font = '10px monospace'; ctx.textAlign = 'center';
+  ctx.fillText('2025년 3월 15일 토요일', SX+SW/2, SY+52);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 52px monospace';
+  ctx.fillText('15:00', SX+SW/2, SY+108);
+
+  const ring = Math.sin(tick * 0.25) * 0.5 + 0.5;
+  const cardY = SY + 122;
+  const cardH = 130;
+  rr(SX+10, cardY, SW-20, cardH, 16, 'rgba(30,18,60,0.92)', 'rgba(160,120,255,0.4)', 1);
+  
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'left';
+  ctx.fillText('알람 — 기상!', SX+22, cardY+52);
+  ctx.fillStyle = 'rgba(220,200,255,0.7)'; ctx.font = '9px monospace';
+  ctx.fillText('문제를 풀어 알람을 해제하세요', SX+22, cardY+67);
+
+  drawPixelBell(SX+SW-28, cardY+45, ring);
+
+  const sliderY = cardY + cardH - 32;
+  const sliderW = SW - 36, sliderH = 24;
+  const sliderX = SX + 18;
+  rr(sliderX, sliderY, sliderW, sliderH, 12, 'rgba(80,50,140,0.7)', 'rgba(180,140,255,0.5)', 1);
+  const maxSlide = sliderW - sliderH;
+  const handleX = sliderX + g.slideY;
+  rr(handleX, sliderY, sliderH, sliderH, 12, '#c084fc', '#e0b8ff', 1.5);
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 11px monospace'; ctx.textAlign = 'center';
+  ctx.fillText('▶', handleX + sliderH/2, sliderY+17);
+
+  if (g.slideY >= maxSlide - 2 && !g.slideActive) {
+    g.slideActive = true;
+    SND.correct();
+    setTimeout(() => {
+      g.startTime = Date.now(); g.timerActive = true;
+      g.mathProblem = makeMath(); state = STATE.MATH;
+    }, 100);
+  }
+
+  rr(PX+PW/2-35, PY+PH-14, 70, 5, 3, 'rgba(255,255,255,0.35)');
+  ctx.restore();
+}
+
+function drawPixelBell(cx, cy, ring) {
+  const s = 1 + ring * 0.08;
+  ctx.save(); ctx.translate(cx, cy); ctx.scale(s, s);
+  px(-6, -10, 12, 3, '#e0b8ff'); px(-8, -7, 16, 5, '#c084fc');
+  px(-10, -2, 20, 5, '#c084fc'); px(-10, 3, 20, 4, '#c084fc');
+  ctx.restore();
+}
+
+/** =============================================
+ *  [8] 픽셀 손 & 키패드 & 타이머
+ * ============================================= **/
+function drawPixelHand(x, y, size) {
+  ctx.fillStyle = '#FFDBAC';
+  ctx.fillRect(x + size*0.2, y + size*0.4, size*0.6, size*0.5);
+  ctx.strokeStyle = '#c8a07a'; ctx.lineWidth = 1;
+  ctx.strokeRect(x + size*0.2, y + size*0.4, size*0.6, size*0.5);
+}
+
+function drawKeypad() {
+  const keys = ['1','2','3','4','5','6','7','8','9','C','0','✓'];
+  const startY = 400;
+  keys.forEach((k, i) => {
+    const col = i % 3, row = Math.floor(i/3);
+    const kx = 15 + col * 112, ky = startY + row * 58;
+    const isOK = k === '✓', isC = k === 'C';
+    const bg = isOK ? '#2a7a2a' : isC ? '#7a2a2a' : '#2a2a4a';
+    rr(kx, ky, 106, 52, 6, bg, '#4a4a7a', 1.5);
+    ctx.fillStyle = isOK ? '#aaffaa' : isC ? '#ffaaaa' : '#fff';
+    ctx.font = 'bold 20px monospace'; ctx.textAlign = 'center';
+    ctx.fillText(k, kx+53, ky+34);
+  });
+}
+
+function drawTimer() {
+  if (!g.timerActive) return;
+  ctx.fillStyle = 'rgba(255,255,255,0.9)'; ctx.textAlign = 'right';
+  ctx.font = 'bold 18px monospace';
+  ctx.fillText(`⏱ ${g.elapsed.toFixed(2)}s`, W-15, 38);
+}
+
+/** =============================================
+ *  [12] 리듬 & 업데이트 & 드로우
+ * ============================================= **/
+function drawGauge() {
+  const gx = 50, gy = 55, gw = W-100, gh = 22;
+  rr(gx, gy, gw, gh, 8, '#333');
+  const pct = g.rhythmGauge / 100;
+  if (pct > 0) rr(gx, gy, gw*pct, gh, 8, '#ff88aa');
+  ctx.fillStyle = '#fff'; ctx.font = 'bold 13px monospace'; ctx.textAlign = 'center';
+  ctx.fillText(`궁디팡팡 ${Math.floor(g.rhythmGauge)}%`, W/2, gy+16);
+}
+
+function update() {
+  g.timer++;
+  if (g.timerActive) g.elapsed = (Date.now() - g.startTime) / 1000;
+  
+  g.particles.forEach(p => { p.x += p.vx; p.y += p.vy; p.life -= 0.04; });
+  g.particles = g.particles.filter(p => p.life > 0);
+
+  if (state === STATE.ALARM) { g.alarmTick++; SND.alarm(); }
+  
+  if (state === STATE.START && g.timer > 80)  { state = STATE.SLEEP; g.timer = 0; }
+  if (state === STATE.SLEEP && g.timer > 150) { state = STATE.ALARM; g.timer = 0; }
+  
+  if (state === STATE.RHYTHM) {
+    if (Math.random() < 0.04) g.notes.push({ x:70, y:-20, side:'L', speed: 4+Math.random()*2 });
+    if (Math.random() < 0.04) g.notes.push({ x:290, y:-20, side:'R', speed: 4+Math.random()*2 });
+    g.notes.forEach(n => n.y += n.speed);
+    g.notes.filter(n => n.y > 440 && !n.missed).forEach(n => {
+      n.missed = true; g.rhythmGauge = Math.max(0, g.rhythmGauge - 8); g.missFlash = 15; SND.miss();
+    });
+    g.notes = g.notes.filter(n => n.y < H+20);
+  }
+}
+
+function draw() {
+  ctx.clearRect(0, 0, W, H);
+  ctx.textAlign = 'center';
+  drawBg(state <= STATE.EVADE ? 'bg_1' : 'bg_2', '#3a2e3f');
+  drawTimer();
+
+  if (state === STATE.START) {
+    ctx.fillStyle = 'rgba(0,0,0,0.55)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#ccc'; ctx.fillText('오후 3시...', W/2, H/2-10);
+    return;
+  }
+  if (state === STATE.SLEEP) {
+    g.zzzList.forEach((z, i) => {
+      const yo = (g.timer * 1.2 + i*25) % 90;
+      ctx.fillStyle = '#aaddff'; ctx.font = `bold ${z.s}px monospace`;
+      ctx.fillText('z', z.x, z.y - yo);
+    });
+    return;
+  }
+  if (state === STATE.ALARM) { drawPixelPhone(); return; }
+  if (state === STATE.MATH) {
+    const sx = g.mathShake > 0 ? (Math.random()-0.5)*8 : 0;
+    ctx.save(); ctx.translate(sx, 0);
+    rr(20, 90, W-40, 280, 14, 'rgba(20,10,40,0.95)', '#7744aa', 2);
+    ctx.fillStyle = '#fff'; ctx.font = 'bold 28px monospace';
+    ctx.fillText(g.mathProblem.q + ' = ?', W/2, 205);
+    ctx.fillText((g.mathInput||''), W/2, 252);
+    ctx.restore();
+    drawKeypad();
+    return;
+  }
+  if (state === STATE.CAT_CUE) {
+    ctx.fillStyle = 'rgba(0,0,0,0.7)'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#ffaa44'; ctx.fillText('마리를 궁디팡팡해서 깨워봐요!', W/2, H/2);
+    return;
+  }
+  if (state === STATE.RHYTHM) {
+    if (imgOk('cat_butt')) ctx.drawImage(IMAGES.cat_butt, W/2-150,150, 300, 300);
+    drawGauge();
+    drawPixelHand(20, 360, 80); drawPixelHand(250, 360, 80);
+    g.notes.forEach(n => {
+      rr(n.x-20, n.y, 40, 24, 5, n.side==='L'?'#4466dd':'#dd4466');
+      ctx.fillStyle='#fff'; ctx.fillText(n.side, n.x, n.y+17);
+    });
+    return;
+  }
+  if (state === STATE.EVADE) {
+    ctx.fillStyle = '#ffaa00'; ctx.fillText(`피한 횟수: ${g.evadeCount} / 6`, W/2, 125);
+    const b = g.evadeBtn;
+    rr(b.x, b.y, b.w, b.h, 25, '#00cc44');
+    ctx.fillStyle = '#fff'; ctx.fillText('일어나기!', b.x+b.w/2, b.y+b.h/2+7);
+    return;
+  }
+  if (state === STATE.END) {
+    ctx.fillStyle = '#ffdd44'; ctx.font = 'bold 36px monospace';
+    ctx.fillText(`${g.elapsed.toFixed(2)}초`, W/2, H/2);
+    ctx.font = '14px monospace'; ctx.fillText('터치하여 재도전', W/2, H/2+110);
+    g.particles.forEach(p => { ctx.fillStyle=p.color; ctx.fillRect(p.x, p.y, 4, 4); });
+  }
+}
+
+/** =============================================
+ *  [15] 입력 처리
+ * ============================================= **/
+function toCanvas(cx, cy) {
+  const r = canvas.getBoundingClientRect();
+  return [(cx-r.left)*(W/r.width), (cy-r.top)*(H/r.height)];
+}
+
+function onDown(cx, cy) {
+  initAudio();
+  const [mx, my] = toCanvas(cx, cy);
+  if (state === STATE.ALARM) {
+    const PW = 210, PY = 110, PX = W/2 - PW/2, SX = PX+2, SY = PY+2, SW = PW-4;
+    const sliderY = SY + 122 + 130 - 32, sliderX = SX + 18, sliderH = 24;
+    const handleX = sliderX + g.slideY;
+    if (mx >= handleX && mx <= handleX+sliderH && my >= sliderY && my <= sliderY+sliderH) {
+      g.slideDragging = true; g.slideDragStart = mx - g.slideY;
+    }
+  }
+}
+
+function onMove2(cx, cy) {
+  const [mx, my] = toCanvas(cx, cy);
+  if (state === STATE.ALARM && g.slideDragging) {
+    const PW = 210, PX = W/2 - PW/2, SX = PX+2, SW = PW-4, sliderW = SW-4 - 36, sliderH = 24;
+    g.slideY = Math.max(0, Math.min(sliderW - sliderH, mx - g.slideDragStart));
+  }
+  if (state === STATE.EVADE && g.evadeCount < 6) {
+    const b = g.evadeBtn;
+    const dx = mx-(b.x+b.w/2), dy = my-(b.y+b.h/2);
+    if (Math.sqrt(dx*dx+dy*dy) < 65) {
+      SND.move();
+      g.evadeBtn.x = 30 + Math.random()*(W-160); g.evadeBtn.y = 150 + Math.random()*(H-260);
+      g.evadeCount++;
+    }
+  }
+}
+
+function onTap(cx, cy) {
+  const [mx, my] = toCanvas(cx, cy);
+  if (state === STATE.MATH && my > 395) {
+    SND.click();
+    const col = Math.floor(mx/(W/3)), row = Math.floor((my-395)/58), idx = Math.min(row*3+col, 11);
+    const keys = ['1','2','3','4','5','6','7','8','9','C','0','✓'], key = keys[idx];
+    if (key === 'C') g.mathInput = '';
+    else if (key === '✓') {
+      if (parseInt(g.mathInput) === g.mathProblem.a) {
+        SND.correct(); g.mathCorrect++; g.mathStep++; g.mathInput = '';
+        if (g.mathStep >= 3) { state = STATE.CAT_CUE; g.timer = 0; }
+        else g.mathProblem = makeMath();
+      } else { SND.wrong(); g.mathShake = 18; g.mathInput = ''; }
+    } else if (g.mathInput.length < 5) g.mathInput += key;
+  }
+  if (state === STATE.RHYTHM) {
+    const side = mx < W/2 ? 'L' : 'R';
+    const idx = g.notes.findIndex(n => n.side === side && n.y > 260 && n.y < 445);
+    if (idx !== -1) {
+      SND.hit(); g.notes.splice(idx, 1);
+      g.rhythmGauge = Math.min(100, g.rhythmGauge + 12);
+      if (g.rhythmGauge >= 100) { state = STATE.EVADE; g.timer = 0; }
+    }
+  }
+  if (state === STATE.EVADE) {
+    const b = g.evadeBtn;
+    if (mx > b.x && mx < b.x+b.w && my > b.y && my < b.y+b.h) {
+      SND.victory(); g.timerActive = false; state = STATE.END; g.timer = 0;
+      addParticles(W/2, H/2, '#ffdd44', 20);
+    }
+  }
+  if (state === STATE.END && g.timer > 80) location.reload();
+}
+
+canvas.addEventListener('touchstart', e => { e.preventDefault(); const t = e.touches[0]; onDown(t.clientX, t.clientY); onTap(t.clientX, t.clientY); }, { passive: false });
+canvas.addEventListener('touchmove', e => { e.preventDefault(); onMove2(e.touches[0].clientX, e.touches[0].clientY); }, { passive: false });
+canvas.addEventListener('mousedown', e => { onDown(e.clientX, e.clientY); onTap(e.clientX, e.clientY); });
+canvas.addEventListener('mousemove', e => onMove2(e.clientX, e.clientY));
+canvas.addEventListener('mouseup', () => g.slideDragging = false);
+
+function loop() { update(); draw(); requestAnimationFrame(loop); }
+loadAssets(() => { loop(); });
+</script>
+</body>
+</html>
